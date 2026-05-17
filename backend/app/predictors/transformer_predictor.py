@@ -443,12 +443,15 @@ class GlobalTransformerPredictor:
         products = db.query(Product).filter(Product.status == "active").all()
         product_ids = [p.id for p in products]
 
+        logger.info(f"[Global] 查询到 {len(products)} 个活跃商品")
+
         # Create product_id -> embedding_index mapping
         self.product_encoder = {pid: idx for idx, pid in enumerate(product_ids)}
 
         all_sequences = []
         all_targets = []
         all_product_indices = []
+        skipped_products = []
 
         # Use a temporary predictor for data preparation
         temp_predictor = TransformerPredictor(0)
@@ -466,13 +469,19 @@ class GlobalTransformerPredictor:
                     all_targets.append(y[i])
                     all_product_indices.append(product_idx)
             except ValueError as e:
+                skipped_products.append(product.id)
                 logger.warning(f"跳过 product_id={product.id}: {e}")
+
+        if skipped_products:
+            logger.info(f"[Global] 跳过 {len(skipped_products)} 个商品（数据不足）: {skipped_products[:10]}...")
 
         if not all_sequences:
             raise ValueError("没有足够的训练数据")
 
         self._feature_names = temp_predictor._feature_names
         self._feature_dim = all_sequences[0].shape[1]
+
+        logger.info(f"[Global] 成功收集 {len(all_sequences)} 个样本，来自 {len(product_ids) - len(skipped_products)} 个商品")
 
         return {
             "X": np.array(all_sequences, dtype=np.float32),
@@ -489,6 +498,8 @@ class GlobalTransformerPredictor:
 
         import pickle
 
+        logger.info("[Global] 开始收集训练数据...")
+
         # Collect data
         data = self.collect_global_training_data(db)
         X = data["X"]
@@ -496,9 +507,10 @@ class GlobalTransformerPredictor:
         product_indices = data["product_indices"]
         num_products = data["num_products"]
 
-        logger.info(f"[Global] 收集到 {len(X)} 个样本, {num_products} 个商品")
+        logger.info(f"[Global] 数据收集完成: {len(X)} 个样本, {num_products} 个商品, 特征维度: {self._feature_dim}")
 
         # Fit global scaler
+        logger.info("[Global] 正在拟合全局 StandardScaler...")
         X_flat = X.reshape(-1, X.shape[-1])
         self.scaler.fit(X_flat)
         X_scaled = self.scaler.transform(X_flat).reshape(X.shape)
@@ -509,8 +521,12 @@ class GlobalTransformerPredictor:
         y_train, y_test = y[:split], y[split:]
         idx_train, idx_test = product_indices[:split], product_indices[split:]
 
+        logger.info(f"[Global] 数据划分: 训练集 {len(X_train)} 条, 测试集 {len(X_test)} 条")
+
         # Build model with embedding
         embedding_dim = self.params.get("embedding_dim", 32)
+        logger.info(f"[Global] 构建模型: embedding_dim={embedding_dim}, d_model={self.params['d_model']}, nhead={self.params['nhead']}, num_layers={self.params['num_layers']}")
+
         self.model = TimeSeriesTransformer(
             input_dim=self._feature_dim,
             num_products=num_products,
@@ -531,6 +547,8 @@ class GlobalTransformerPredictor:
         train_loader = DataLoader(train_dataset, batch_size=32, shuffle=True)
 
         epochs = self.params["pretrain_epochs"]
+        logger.info(f"[Global] 开始训练，总 epochs={epochs}...")
+
         for epoch in range(epochs):
             self.model.train()
             total_loss = 0
@@ -542,8 +560,10 @@ class GlobalTransformerPredictor:
                 optimizer.step()
                 total_loss += loss.item()
 
-            if (epoch + 1) % 20 == 0:
+            if (epoch + 1) % 10 == 0:
                 logger.info(f"[Global] Epoch {epoch+1}/{epochs}, loss={total_loss:.4f}")
+
+        logger.info("[Global] 训练完成，开始评估...")
 
         # Evaluate overall metrics
         self.model.eval()
@@ -553,6 +573,8 @@ class GlobalTransformerPredictor:
                 torch.from_numpy(idx_test),
             ).numpy()
         self._compute_metrics(y_test, y_pred)
+
+        logger.info(f"[Global] 评估结果: MAE={self._metrics['mae']}, RMSE={self._metrics['rmse']}, MAPE={self._metrics['mape']}%, R2={self._metrics['r2']}")
 
         # Per-product metrics
         per_product_metrics = {}
@@ -603,8 +625,12 @@ class GlobalTransformerPredictor:
 
         from app.models.price_record import PriceRecord
 
+        logger.info("[Incremental] ========== 开始增量更新 Transformer ========== ")
+        logger.info(f"[Incremental] 配置: freeze_embedding={freeze_embedding}, epochs={epochs}")
+
         # Load existing model
         self._load_global_model()
+        logger.info("[Incremental] 已加载现有全局模型")
 
         # Check for new data (records created after last training)
         metadata = self._load_metadata()
@@ -614,8 +640,10 @@ class GlobalTransformerPredictor:
             new_records = db.query(PriceRecord).filter(
                 PriceRecord.created_at > last_dt
             ).all()
+            logger.info(f"[Incremental] 检测到 {len(new_records)} 条新记录（自 {last_training_time}）")
         else:
             new_records = []
+            logger.info("[Incremental] 无上次训练时间记录，使用所有商品数据")
 
         affected_products = set(r.product_id for r in new_records)
         new_products = []
@@ -629,10 +657,11 @@ class GlobalTransformerPredictor:
                 new_products.append(product_id)
 
         if new_products:
-            logger.info(f"[Incremental] 新商品: {new_products}")
+            logger.info(f"[Incremental] 发现 {len(new_products)} 个新商品: {new_products[:10]}...")
             # Need to rebuild model with larger embedding table
             old_num_products = self.model.num_products
             new_num_products = len(self.product_encoder)
+            logger.info(f"[Incremental] 扩展 embedding 表: {old_num_products} -> {new_num_products}")
 
             # Create new model with extended embedding
             new_model = TimeSeriesTransformer(
@@ -659,8 +688,10 @@ class GlobalTransformerPredictor:
 
             new_model.load_state_dict(new_state)
             self.model = new_model
+            logger.info("[Incremental] 已完成 embedding 表扩展")
 
         # Collect data for affected products
+        logger.info(f"[Incremental] 收集受影响商品的训练数据: {len(affected_products)} 个商品")
         temp_predictor = TransformerPredictor(0)
         sequences = []
         targets = []
@@ -688,6 +719,8 @@ class GlobalTransformerPredictor:
         y = np.array(targets, dtype=np.float32)
         product_indices = np.array(product_indices, dtype=np.int64)
 
+        logger.info(f"[Incremental] 数据准备完成: {len(sequences)} 个样本")
+
         # Scale
         X_scaled = self.scaler.transform(X.reshape(-1, X.shape[-1])).reshape(X.shape)
 
@@ -696,6 +729,7 @@ class GlobalTransformerPredictor:
             # Freeze embedding layer
             for param in self.model.product_embedding.parameters():
                 param.requires_grad = False
+            logger.info("[Incremental] 已冻结 embedding 层")
 
         optimizer = optim.Adam(
             self.model.parameters(), lr=0.0001  # Small learning rate for incremental
@@ -709,6 +743,7 @@ class GlobalTransformerPredictor:
         )
         loader = DataLoader(dataset, batch_size=16, shuffle=True)
 
+        logger.info("[Incremental] 开始增量训练...")
         self.model.train()
         for epoch in range(epochs):
             total_loss = 0
@@ -728,7 +763,10 @@ class GlobalTransformerPredictor:
                 param.requires_grad = True
 
         # Save updated model
+        logger.info("[Incremental] 正在保存更新后的模型...")
         self._save_global_model(is_incremental=True)
+
+        logger.info("[Incremental] ========== 增量更新完成 ========== ")
 
         return {
             "affected_products": list(affected_products),

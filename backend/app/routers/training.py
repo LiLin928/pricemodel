@@ -312,13 +312,19 @@ def delete_model(product_id: int, model_type: str, db: Session = Depends(get_db)
 @router.post("/transformer/global", response_model=ApiResponse)
 def train_global_transformer(db: Session = Depends(get_db)):
     """全量训练全局 Transformer 模型（覆盖所有商品）"""
+    logger.info("[全局训练] ========== 开始全局 Transformer 训练 ========== ")
     try:
         from app.predictors.transformer_predictor import GlobalTransformerPredictor
 
         predictor = GlobalTransformerPredictor(db)
         start_time = datetime.now()
+        logger.info("[全局训练] 正在收集所有商品的训练数据...")
         result = predictor.train_global(db)
         training_time = (datetime.now() - start_time).total_seconds()
+
+        logger.info(f"[全局训练] ========== 全局 Transformer 训练完成 ========== ")
+        logger.info(f"[全局训练] 商品数: {result['num_products']}, 样本数: {result['total_samples']}, 耗时: {training_time:.2f}s")
+        logger.info(f"[全局训练] MAE: {result['metrics']['overall']['mae']}, MAPE: {result['metrics']['overall']['mape']}%")
 
         return ApiResponse(
             message="全局 Transformer 模型训练完成",
@@ -331,11 +337,13 @@ def train_global_transformer(db: Session = Depends(get_db)):
             }
         )
     except ValueError as e:
+        logger.error(f"[全局训练] 参数错误: {e}")
         raise HTTPException(status_code=400, detail=str(e))
     except ImportError as e:
+        logger.error(f"[全局训练] 缺少依赖: {e}")
         raise HTTPException(status_code=501, detail=str(e))
     except Exception as e:
-        logger.exception("全局 Transformer 训练失败")
+        logger.exception("[全局训练] ========== 全局 Transformer 训练失败 ========== ")
         raise HTTPException(status_code=500, detail=f"训练失败: {str(e)}")
 
 
@@ -346,6 +354,8 @@ def incremental_update_transformer(
     db: Session = Depends(get_db),
 ):
     """增量更新全局 Transformer 模型"""
+    logger.info("[增量更新] ========== 开始增量更新 Transformer ========== ")
+    logger.info(f"[增量更新] 配置: freeze_embedding={freeze_embedding}, epochs={epochs}")
     try:
         from app.predictors.transformer_predictor import GlobalTransformerPredictor
 
@@ -354,18 +364,24 @@ def incremental_update_transformer(
             db, freeze_embedding=freeze_embedding, epochs=epochs
         )
 
+        logger.info(f"[增量更新] ========== 增量更新完成 ========== ")
+        logger.info(f"[增量更新] 影响商品: {result.get('affected_products', [])}, 新商品: {result.get('new_products', [])}")
+
         return ApiResponse(
             message="增量更新完成",
             data=result
         )
     except FileNotFoundError as e:
+        logger.error("[增量更新] 全局模型不存在")
         raise HTTPException(status_code=404, detail="全局模型不存在，请先执行全量训练")
     except ValueError as e:
+        logger.error(f"[增量更新] 参数错误: {e}")
         raise HTTPException(status_code=400, detail=str(e))
     except ImportError as e:
+        logger.error(f"[增量更新] 缺少依赖: {e}")
         raise HTTPException(status_code=501, detail=str(e))
     except Exception as e:
-        logger.exception("增量更新失败")
+        logger.exception("[增量更新] ========== 增量更新失败 ========== ")
         raise HTTPException(status_code=500, detail=f"更新失败: {str(e)}")
 
 
@@ -390,13 +406,19 @@ def get_global_transformer_status():
 @router.post("/lgbm/global", response_model=ApiResponse)
 def train_global_lgbm(db: Session = Depends(get_db)):
     """全量训练全局 LightGBM 模型（覆盖所有商品）"""
+    logger.info("[全局训练] ========== 开始全局 LightGBM 训练 ========== ")
     try:
         from app.predictors.lgbm_predictor import GlobalLightGBMPredictor
 
         predictor = GlobalLightGBMPredictor(db)
         start_time = datetime.now()
+        logger.info("[全局训练] 正在收集所有商品的训练数据...")
         result = predictor.train_global(db)
         training_time = (datetime.now() - start_time).total_seconds()
+
+        logger.info(f"[全局训练] ========== 全局 LightGBM 训练完成 ========== ")
+        logger.info(f"[全局训练] 商品数: {result['num_products']}, 样本数: {result['total_samples']}, 耗时: {training_time:.2f}s")
+        logger.info(f"[全局训练] MAE: {result['metrics']['overall']['mae']}, MAPE: {result['metrics']['overall']['mape']}%")
 
         return ApiResponse(
             message="全局 LightGBM 模型训练完成",
@@ -409,11 +431,13 @@ def train_global_lgbm(db: Session = Depends(get_db)):
             }
         )
     except ValueError as e:
+        logger.error(f"[全局训练] 参数错误: {e}")
         raise HTTPException(status_code=400, detail=str(e))
     except ImportError as e:
+        logger.error(f"[全局训练] 缺少依赖: {e}")
         raise HTTPException(status_code=501, detail=str(e))
     except Exception as e:
-        logger.exception("全局 LightGBM 训练失败")
+        logger.exception("[全局训练] ========== 全局 LightGBM 训练失败 ========== ")
         raise HTTPException(status_code=500, detail=f"训练失败: {str(e)}")
 
 
@@ -423,24 +447,32 @@ def incremental_update_lgbm(
     db: Session = Depends(get_db),
 ):
     """增量更新全局 LightGBM 模型"""
+    logger.info("[增量更新] ========== 开始增量更新 LightGBM ========== ")
+    logger.info(f"[增量更新] 配置: epochs={epochs}")
     try:
         from app.predictors.lgbm_predictor import GlobalLightGBMPredictor
 
         predictor = GlobalLightGBMPredictor(db)
         result = predictor.incremental_update(db, epochs=epochs)
 
+        logger.info(f"[增量更新] ========== 增量更新完成 ========== ")
+        logger.info(f"[增量更新] 新商品: {result.get('new_products', [])}, 总样本: {result.get('total_samples', 0)}")
+
         return ApiResponse(
             message="增量更新完成",
             data=result
         )
     except FileNotFoundError as e:
+        logger.error("[增量更新] 全局模型不存在")
         raise HTTPException(status_code=404, detail="全局模型不存在，请先执行全量训练")
     except ValueError as e:
+        logger.error(f"[增量更新] 参数错误: {e}")
         raise HTTPException(status_code=400, detail=str(e))
     except ImportError as e:
+        logger.error(f"[增量更新] 缺少依赖: {e}")
         raise HTTPException(status_code=501, detail=str(e))
     except Exception as e:
-        logger.exception("增量更新失败")
+        logger.exception("[增量更新] ========== 增量更新失败 ========== ")
         raise HTTPException(status_code=500, detail=f"更新失败: {str(e)}")
 
 

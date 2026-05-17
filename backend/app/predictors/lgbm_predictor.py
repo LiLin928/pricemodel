@@ -249,6 +249,8 @@ class GlobalLightGBMPredictor:
         products = db.query(Product).filter(Product.status == "active").all()
         product_ids = [p.id for p in products]
 
+        logger.info(f"[Global LGBM] 查询到 {len(products)} 个活跃商品")
+
         # Create product_id encoder
         self.product_encoder = {pid: idx for idx, pid in enumerate(product_ids)}
         le_product = LabelEncoder()
@@ -256,6 +258,7 @@ class GlobalLightGBMPredictor:
         self._label_encoders["product_id"] = le_product
 
         all_rows = []
+        skipped_products = []
 
         for product in products:
             temp_predictor = LightGBMPredictor(product.id)
@@ -263,7 +266,8 @@ class GlobalLightGBMPredictor:
             try:
                 records = get_price_history_by_product(db, product.id)
                 if len(records) < 6:
-                    logger.warning(f"跳过 product_id={product.id}: 数据不足")
+                    skipped_products.append(product.id)
+                    logger.warning(f"跳过 product_id={product.id}: 数据不足（需>=6条，实际{len(records)}条）")
                     continue
 
                 # Build rows with product_id
@@ -287,7 +291,11 @@ class GlobalLightGBMPredictor:
                         row["supplier_tier"] = "B"
                     all_rows.append(row)
             except Exception as e:
+                skipped_products.append(product.id)
                 logger.warning(f"跳过 product_id={product.id}: {e}")
+
+        if skipped_products:
+            logger.info(f"[Global LGBM] 跳过 {len(skipped_products)} 个商品: {skipped_products[:10]}...")
 
         if not all_rows:
             raise ValueError("没有足够的训练数据")
@@ -329,6 +337,8 @@ class GlobalLightGBMPredictor:
         ]
         self._feature_names = [c for c in self._feature_names if c in df.columns]
 
+        logger.info(f"[Global LGBM] 成功收集 {len(df)} 条记录，来自 {len(product_ids) - len(skipped_products)} 个商品")
+
         return {
             "df": df.dropna().reset_index(drop=True),
             "num_products": len(product_ids),
@@ -341,12 +351,14 @@ class GlobalLightGBMPredictor:
 
         from app.config import LGBM_DEFAULT_PARAMS
 
+        logger.info("[Global LGBM] 开始收集训练数据...")
+
         # Collect data
         data = self.collect_global_training_data(db)
         df = data["df"]
         num_products = data["num_products"]
 
-        logger.info(f"[Global LGBM] 收集到 {len(df)} 条记录, {num_products} 个商品")
+        logger.info(f"[Global LGBM] 数据收集完成: {len(df)} 条记录, {num_products} 个商品, 特征数: {len(self._feature_names)}")
 
         X = df[self._feature_names]
         y = df["purchase_price"]
@@ -356,10 +368,13 @@ class GlobalLightGBMPredictor:
         X_train, X_test = X.iloc[:split_idx], X.iloc[split_idx:]
         y_train, y_test = y.iloc[:split_idx], y.iloc[split_idx:]
 
+        logger.info(f"[Global LGBM] 数据划分: 训练集 {len(X_train)} 条, 测试集 {len(X_test)} 条")
+
         train_data = lgb.Dataset(X_train, label=y_train)
         valid_data = lgb.Dataset(X_test, label=y_test, reference=train_data)
 
         params = {**LGBM_DEFAULT_PARAMS, "verbosity": -1}
+        logger.info(f"[Global LGBM] 开始训练: n_estimators={params.get('n_estimators')}, learning_rate={params.get('learning_rate')}")
         self.model = lgb.train(
             params,
             train_data,
@@ -368,9 +383,13 @@ class GlobalLightGBMPredictor:
         )
         self.params = params
 
+        logger.info("[Global LGBM] 训练完成，开始评估...")
+
         # Evaluate
         y_pred = self.model.predict(X_test)
         self._compute_metrics(y_test.values, y_pred)
+
+        logger.info(f"[Global LGBM] 评估结果: MAE={self._metrics['mae']}, RMSE={self._metrics['rmse']}, MAPE={self._metrics['mape']}%, R2={self._metrics['r2']}")
 
         # Per-product metrics
         per_product_metrics = {}
@@ -394,7 +413,10 @@ class GlobalLightGBMPredictor:
                 }
 
         # Save global model
+        logger.info("[Global LGBM] 正在保存模型...")
         self._save_global_model()
+
+        logger.info("[Global LGBM] ========== 全局训练完成 ========== ")
 
         return {
             "model_type": "lgbm_global",
@@ -414,6 +436,8 @@ class GlobalLightGBMPredictor:
         from app.models.price_record import PriceRecord
         from app.config import LGBM_DEFAULT_PARAMS
 
+        logger.info("[Global LGBM] ========== 开始增量更新 ========== ")
+
         # Load existing model
         self._load_global_model()
 
@@ -430,18 +454,21 @@ class GlobalLightGBMPredictor:
                 self.product_encoder[p.id] = new_idx
 
         if new_products:
-            logger.info(f"[Incremental LGBM] 新商品: {new_products}")
+            logger.info(f"[Incremental LGBM] 发现 {len(new_products)} 个新商品: {new_products[:10]}...")
             # Extend product_id encoder
             le = self._label_encoders["product_id"]
             new_classes = [str(pid) for pid in new_products]
             le.classes_ = np.append(le.classes_, new_classes)
 
         # Collect all data again (LightGBM needs full data for warm_start)
+        logger.info("[Incremental LGBM] 收集训练数据...")
         data = self.collect_global_training_data(db)
         df = data["df"]
 
         X = df[self._feature_names]
         y = df["purchase_price"]
+
+        logger.info(f"[Incremental LGBM] 数据准备完成: {len(df)} 条记录, epochs={epochs}")
 
         # Continue training with warm_start
         params = {**LGBM_DEFAULT_PARAMS, "verbosity": -1}
@@ -457,7 +484,10 @@ class GlobalLightGBMPredictor:
         )
 
         # Save updated model
+        logger.info("[Incremental LGBM] 正在保存更新后的模型...")
         self._save_global_model(is_incremental=True)
+
+        logger.info("[Incremental LGBM] ========== 增量更新完成 ========== ")
 
         return {
             "new_products": new_products,
