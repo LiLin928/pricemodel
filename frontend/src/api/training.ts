@@ -148,6 +148,52 @@ export async function getGlobalTransformerStatus(): Promise<{ data: {
   return r.data
 }
 
+/** 全量训练全局 LightGBM 模型 */
+export async function trainGlobalLGBM(): Promise<{ data: {
+  model_type: string
+  num_products: number
+  total_samples: number
+  metrics: {
+    overall: { mae?: number; rmse?: number; mape?: number; r2?: number }
+    per_product?: Record<string, { mae?: number; rmse?: number }>
+  }
+  training_time_seconds: number
+} }> {
+  const r = await API.post('/api/training/lgbm/global')
+  return r.data
+}
+
+/** 增量更新全局 LightGBM 模型 */
+export async function incrementalUpdateLGBM(
+  epochs: number = 5
+): Promise<{ data: {
+  new_products: number[]
+  total_samples: number
+  epochs: number
+} }> {
+  const r = await API.post('/api/training/lgbm/incremental', null, {
+    params: { epochs }
+  })
+  return r.data
+}
+
+/** 获取全局 LightGBM 模型状态 */
+export async function getGlobalLGBMStatus(): Promise<{ data: {
+  exists: boolean
+  model_type?: string
+  num_products?: number
+  total_samples?: number
+  metrics?: {
+    overall?: { mae?: number; rmse?: number; mape?: number; r2?: number }
+    per_product?: Record<string, { mae?: number; rmse?: number }>
+  }
+  last_training_time?: string
+  model_version?: string
+} }> {
+  const r = await API.get('/api/training/lgbm/global/status')
+  return r.data
+}
+
 /** 删除模型 */
 export async function deleteModel(productId: number, modelType: string): Promise<{ message: string }> {
   const r = await API.delete(`/api/training/models/${productId}/${modelType}`)

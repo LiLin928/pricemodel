@@ -382,3 +382,78 @@ def get_global_transformer_status():
     except Exception as e:
         logger.exception("获取全局模型状态失败")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── Global LightGBM API ──
+
+
+@router.post("/lgbm/global", response_model=ApiResponse)
+def train_global_lgbm(db: Session = Depends(get_db)):
+    """全量训练全局 LightGBM 模型（覆盖所有商品）"""
+    try:
+        from app.predictors.lgbm_predictor import GlobalLightGBMPredictor
+
+        predictor = GlobalLightGBMPredictor(db)
+        start_time = datetime.now()
+        result = predictor.train_global(db)
+        training_time = (datetime.now() - start_time).total_seconds()
+
+        return ApiResponse(
+            message="全局 LightGBM 模型训练完成",
+            data={
+                "model_type": "lgbm_global",
+                "num_products": result["num_products"],
+                "total_samples": result["total_samples"],
+                "metrics": result["metrics"],
+                "training_time_seconds": round(training_time, 2),
+            }
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except ImportError as e:
+        raise HTTPException(status_code=501, detail=str(e))
+    except Exception as e:
+        logger.exception("全局 LightGBM 训练失败")
+        raise HTTPException(status_code=500, detail=f"训练失败: {str(e)}")
+
+
+@router.post("/lgbm/incremental", response_model=ApiResponse)
+def incremental_update_lgbm(
+    epochs: int = 5,
+    db: Session = Depends(get_db),
+):
+    """增量更新全局 LightGBM 模型"""
+    try:
+        from app.predictors.lgbm_predictor import GlobalLightGBMPredictor
+
+        predictor = GlobalLightGBMPredictor(db)
+        result = predictor.incremental_update(db, epochs=epochs)
+
+        return ApiResponse(
+            message="增量更新完成",
+            data=result
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail="全局模型不存在，请先执行全量训练")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except ImportError as e:
+        raise HTTPException(status_code=501, detail=str(e))
+    except Exception as e:
+        logger.exception("增量更新失败")
+        raise HTTPException(status_code=500, detail=f"更新失败: {str(e)}")
+
+
+@router.get("/lgbm/global/status", response_model=ApiResponse)
+def get_global_lgbm_status():
+    """获取全局 LightGBM 模型状态"""
+    try:
+        from app.predictors.lgbm_predictor import GlobalLightGBMPredictor
+
+        predictor = GlobalLightGBMPredictor()
+        status = predictor.get_global_status()
+
+        return ApiResponse(data=status)
+    except Exception as e:
+        logger.exception("获取全局模型状态失败")
+        raise HTTPException(status_code=500, detail=str(e))

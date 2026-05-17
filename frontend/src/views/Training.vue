@@ -92,20 +92,52 @@
     <!-- LightGBM 训练 -->
     <div v-if="tab === 'lgbm'" class="training-section">
       <h2>LightGBM 多因子预测</h2>
-      <p class="desc">基于梯度提升树，利用多维度特征进行预测。每个商品需单独训练。</p>
+      <p class="desc">基于梯度提升树，利用多维度特征进行预测。使用全局统一模型，商品 ID 作为类别特征区分。</p>
 
-      <!-- 批量训练 -->
-      <div class="batch-section">
-        <h4>批量训练</h4>
-        <p class="batch-desc">一键为所有商品训练 LightGBM 模型</p>
-        <button class="btn-batch" :disabled="batchTraining['lgbm']" @click="batchTrainLGBM">
-          {{ batchTraining['lgbm'] ? '批量训练中...' : '批量训练所有商品' }}
+      <!-- 全局模型状态 -->
+      <div class="global-status" v-if="globalLGBMStatus?.exists">
+        <h4>全局模型状态</h4>
+        <div class="global-info">
+          <span class="info-item">已覆盖商品: {{ globalLGBMStatus.num_products }}</span>
+          <span class="info-item">总样本数: {{ globalLGBMStatus.total_samples }}</span>
+          <span class="info-item">版本: {{ globalLGBMStatus.model_version }}</span>
+          <span class="info-item">最后训练: {{ formatDate(globalLGBMStatus.last_training_time) }}</span>
+        </div>
+        <div class="global-metrics" v-if="globalLGBMStatus.metrics?.overall">
+          <span>MAE: {{ globalLGBMStatus.metrics.overall.mae?.toFixed(2) }}</span>
+          <span>RMSE: {{ globalLGBMStatus.metrics.overall.rmse?.toFixed(2) }}</span>
+          <span>MAPE: {{ globalLGBMStatus.metrics.overall.mape?.toFixed(2) }}%</span>
+          <span>R²: {{ globalLGBMStatus.metrics.overall.r2?.toFixed(4) }}</span>
+        </div>
+      </div>
+
+      <!-- 全量训练 -->
+      <div class="pretrain-section">
+        <h4>全局全量训练</h4>
+        <p class="batch-desc">训练全局 LightGBM 模型，覆盖所有商品（推荐首次使用时执行）</p>
+        <button class="btn-batch" :disabled="globalLGBMTraining" @click="trainGlobalLGBM">
+          {{ globalLGBMTraining ? '训练中...' : '开始全局训练' }}
         </button>
       </div>
 
-      <!-- 单商品训练 -->
+      <!-- 增量更新 -->
+      <div class="batch-section" v-if="globalLGBMStatus?.exists">
+        <h4>增量更新</h4>
+        <p class="batch-desc">基于新数据增量更新全局模型（LightGBM 支持 warm_start）</p>
+        <select v-model.number="lgbmIncrementalEpochs" style="margin-bottom: 8px;">
+          <option :value="5">5 rounds</option>
+          <option :value="10">10 rounds</option>
+          <option :value="20">20 rounds</option>
+        </select>
+        <button class="btn-batch" :disabled="lgbmIncrementalUpdating" @click="incrementalUpdateLGBM">
+          {{ lgbmIncrementalUpdating ? '更新中...' : '执行增量更新' }}
+        </button>
+      </div>
+
+      <!-- Legacy 单商品训练（可选） -->
       <div class="single-section">
-        <h4>单商品训练</h4>
+        <h4>单商品训练（遗留模式）</h4>
+        <p class="batch-desc" style="color: #999;">此模式为旧版单商品训练，推荐使用全局模型</p>
         <select v-model="productId" @change="loadModelStatus">
           <option value="">选择商品</option>
           <option v-for="p in products" :key="p.id" :value="p.id">{{ p.name }}</option>
@@ -229,7 +261,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, watch } from 'vue'
 import { getProducts } from '../api/products'
 import {
   getTrainingStatus,
@@ -239,13 +271,16 @@ import {
   trainLGBM,
   trainTransformer,
   trainGlobalTransformer,
+  trainGlobalLGBM,
   incrementalUpdateTransformer,
+  incrementalUpdateLGBM,
   getGlobalTransformerStatus,
+  getGlobalLGBMStatus,
   deleteModel as deleteModelApi,
 } from '../api/training'
 import type { Product, ProductModelStatus, TrainingStatus, BatchTrainResult } from '@/types'
 
-interface GlobalTransformerStatus {
+interface GlobalModelStatus {
   exists: boolean
   num_products?: number
   total_samples?: number
@@ -266,9 +301,13 @@ const training = ref<Record<string, boolean>>({ prophet: false, lgbm: false, tra
 const batchTraining = ref<Record<string, boolean>>({ prophet: false, lgbm: false, transformer: false })
 const globalTraining = ref(false)
 const incrementalUpdating = ref(false)
-const globalStatus = ref<GlobalTransformerStatus | null>(null)
+const globalStatus = ref<GlobalModelStatus | null>(null)
 const freezeEmbedding = ref(true)
 const incrementalEpochs = ref(10)
+const globalLGBMTraining = ref(false)
+const lgbmIncrementalUpdating = ref(false)
+const globalLGBMStatus = ref<GlobalModelStatus | null>(null)
+const lgbmIncrementalEpochs = ref(5)
 const batchResult = ref<BatchTrainResult | null>(null)
 const error = ref('')
 const successMsg = ref('')
@@ -281,6 +320,15 @@ onMounted(async () => {
     await loadGlobalStatus()
   } catch (e) {
     // ignore
+  }
+})
+
+// Load global status when tab changes
+watch(tab, async (newTab) => {
+  if (newTab === 'transformer') {
+    await loadGlobalStatus()
+  } else if (newTab === 'lgbm') {
+    await loadGlobalLGBMStatus()
   }
 })
 
@@ -300,6 +348,15 @@ async function loadGlobalStatus() {
     globalStatus.value = r.data
   } catch (e) {
     globalStatus.value = null
+  }
+}
+
+async function loadGlobalLGBMStatus() {
+  try {
+    const r = await getGlobalLGBMStatus()
+    globalLGBMStatus.value = r.data
+  } catch (e) {
+    globalLGBMStatus.value = null
   }
 }
 
@@ -341,21 +398,6 @@ async function batchTrainProphet() {
   }
 }
 
-async function batchTrainLGBM() {
-  batchTraining.value['lgbm'] = true
-  batchResult.value = null
-  error.value = ''
-  try {
-    const r = await batchTrain('lgbm', 100)
-    batchResult.value = r.data
-    await loadStatus()
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : '批量训练失败'
-  } finally {
-    batchTraining.value['lgbm'] = false
-  }
-}
-
 async function trainGlobalTransformerModel() {
   globalTraining.value = true
   error.value = ''
@@ -372,6 +414,22 @@ async function trainGlobalTransformerModel() {
   }
 }
 
+async function trainGlobalLGBMModel() {
+  globalLGBMTraining.value = true
+  error.value = ''
+  successMsg.value = ''
+  try {
+    const r = await trainGlobalLGBM()
+    successMsg.value = `全局训练完成！覆盖 ${r.data.num_products} 个商品，MAPE: ${r.data.metrics?.overall?.mape?.toFixed(2)}%`
+    await loadGlobalLGBMStatus()
+    await loadStatus()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '全局训练失败'
+  } finally {
+    globalLGBMTraining.value = false
+  }
+}
+
 async function incrementalUpdateModel() {
   incrementalUpdating.value = true
   error.value = ''
@@ -384,6 +442,21 @@ async function incrementalUpdateModel() {
     error.value = e instanceof Error ? e.message : '增量更新失败'
   } finally {
     incrementalUpdating.value = false
+  }
+}
+
+async function incrementalUpdateLGBMModel() {
+  lgbmIncrementalUpdating.value = true
+  error.value = ''
+  successMsg.value = ''
+  try {
+    const r = await incrementalUpdateLGBM(lgbmIncrementalEpochs.value)
+    successMsg.value = `增量更新完成！新商品: ${r.data.new_products?.length || 0}`
+    await loadGlobalLGBMStatus()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '增量更新失败'
+  } finally {
+    lgbmIncrementalUpdating.value = false
   }
 }
 

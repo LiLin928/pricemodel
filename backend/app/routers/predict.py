@@ -29,7 +29,7 @@ def _parse_predict_date(date_str: str):
 def predict(data: PredictRequest, db: Session = Depends(get_db)):
     """Single model prediction - train if not already trained.
 
-    For transformer model: uses global model if available.
+    For transformer/lgbm: uses global model if available.
     """
     if not get_product(db, data.product_id):
         raise HTTPException(status_code=404, detail="商品不存在")
@@ -59,13 +59,44 @@ def predict(data: PredictRequest, db: Session = Depends(get_db)):
                     model_type="transformer_global",
                     confidence_lower=result.get("confidence_lower"),
                     confidence_upper=result.get("confidence_upper"),
-                    feature_importance=None,
+                    feature_importance=str(result.get("feature_importance", {})),
                     model_version=result.get("model_version"),
                 )
 
                 return ApiResponse(message="全局 Transformer 预测完成", data=result)
 
-        # Fall back to single-product model (prophet, lgbm, or legacy transformer)
+        # Check if global LightGBM exists for lgbm predictions
+        if data.model_type == "lgbm":
+            from app.predictors.lgbm_predictor import GlobalLightGBMPredictor
+            import os
+            from app.config import MODELS_DIR
+
+            global_lgbm_dir = os.path.join(MODELS_DIR, "global", "lgbm")
+            if os.path.exists(global_lgbm_dir):
+                # Use global model
+                global_predictor = GlobalLightGBMPredictor(db)
+                result = global_predictor.predict_single(db, data.product_id)
+                result["model_type"] = "lgbm_global"
+
+                metadata = global_predictor._load_metadata()
+                result["model_version"] = metadata.get("model_version", "")
+
+                # Save prediction to DB
+                save_prediction(
+                    db,
+                    product_id=data.product_id,
+                    predict_date=_parse_predict_date(result["predict_date"]),
+                    predicted_price=result["predicted_price"],
+                    model_type="lgbm_global",
+                    confidence_lower=result.get("confidence_lower"),
+                    confidence_upper=result.get("confidence_upper"),
+                    feature_importance=str(result.get("feature_importance", {})),
+                    model_version=result.get("model_version"),
+                )
+
+                return ApiResponse(message="全局 LightGBM 预测完成", data=result)
+
+        # Fall back to single-product model (prophet or legacy lgbm/transformer)
         predictor = get_predictor(data.product_id, data.model_type, db)
 
         # 先尝试加载已训练模型
@@ -259,6 +290,47 @@ def batch_predict_transformer(
                     confidence_lower=r.get("confidence_lower"),
                     confidence_upper=r.get("confidence_upper"),
                     feature_importance=None,
+                    model_version=None,
+                )
+
+        return ApiResponse(
+            message=f"批量预测完成: {len([r for r in results if 'error' not in r])} 成功",
+            data=results
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail="全局模型不存在，请先执行全量训练")
+    except Exception as e:
+        logger.exception("批量预测失败")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── Global LightGBM Predict API ──
+
+
+@router.post("/predict/lgbm/batch", response_model=ApiResponse)
+def batch_predict_lgbm(
+    product_ids: list[int],
+    db: Session = Depends(get_db),
+):
+    """Batch predict using global LightGBM model."""
+    from app.predictors.lgbm_predictor import GlobalLightGBMPredictor
+
+    try:
+        predictor = GlobalLightGBMPredictor(db)
+        results = predictor.predict_batch(db, product_ids)
+
+        # Save predictions to DB
+        for r in results:
+            if "error" not in r:
+                save_prediction(
+                    db,
+                    product_id=r["product_id"],
+                    predict_date=_parse_predict_date(r["predict_date"]),
+                    predicted_price=r["predicted_price"],
+                    model_type="lgbm_global",
+                    confidence_lower=r.get("confidence_lower"),
+                    confidence_upper=r.get("confidence_upper"),
+                    feature_importance=str(r.get("feature_importance", {})),
                     model_version=None,
                 )
 

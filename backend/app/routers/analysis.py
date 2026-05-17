@@ -150,3 +150,57 @@ def global_transformer_analysis(db: Session = Depends(get_db)):
         "worst_10": worst_10,
         "ranking": ranking,
     })
+
+
+# ── Global LightGBM Analysis ──
+
+
+@router.get("/analysis/lgbm/global", response_model=ApiResponse)
+def global_lgbm_analysis(db: Session = Depends(get_db)):
+    """Get global LightGBM model per-product error analysis."""
+    import os
+    from app.config import MODELS_DIR
+    from app.models.product import Product
+
+    global_lgbm_dir = os.path.join(MODELS_DIR, "global", "lgbm")
+    if not os.path.exists(global_lgbm_dir):
+        return ApiResponse(data={"exists": False, "message": "全局模型不存在"})
+
+    from app.predictors.lgbm_predictor import GlobalLightGBMPredictor
+
+    predictor = GlobalLightGBMPredictor()
+    predictor._load_global_model()
+
+    metadata = predictor._load_metadata()
+    per_product_metrics = metadata.get("metrics", {}).get("per_product", {})
+
+    # Build ranking list
+    products = db.query(Product).filter(Product.status == "active").all()
+    product_map = {p.id: p.name for p in products}
+
+    ranking = []
+    for product_id_str, metrics in per_product_metrics.items():
+        product_id = int(product_id_str)
+        ranking.append({
+            "product_id": product_id,
+            "product_name": product_map.get(product_id, f"商品{product_id}"),
+            "mae": metrics.get("mae", 0),
+            "rmse": metrics.get("rmse", 0),
+            "samples": metrics.get("samples", 0),
+        })
+
+    # Sort by MAE (best to worst)
+    ranking.sort(key=lambda x: x["mae"])
+
+    # Top 10 best and worst
+    best_10 = ranking[:10]
+    worst_10 = ranking[-10:] if len(ranking) >= 10 else ranking
+
+    return ApiResponse(data={
+        "exists": True,
+        "num_products": len(ranking),
+        "overall_metrics": metadata.get("metrics", {}).get("overall", {}),
+        "best_10": best_10,
+        "worst_10": worst_10,
+        "ranking": ranking,
+    })
