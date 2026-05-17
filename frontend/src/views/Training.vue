@@ -270,10 +270,10 @@ import {
   trainProphet,
   trainLGBM,
   trainTransformer,
-  trainGlobalTransformer,
-  trainGlobalLGBM,
-  incrementalUpdateTransformer,
-  incrementalUpdateLGBM,
+  trainGlobalTransformer as trainGlobalTransformerApi,
+  trainGlobalLGBM as trainGlobalLGBMApi,
+  incrementalUpdateTransformer as incrementalUpdateTransformerApi,
+  incrementalUpdateLGBM as incrementalUpdateLGBMApi,
   getGlobalTransformerStatus,
   getGlobalLGBMStatus,
   deleteModel as deleteModelApi,
@@ -398,12 +398,12 @@ async function batchTrainProphet() {
   }
 }
 
-async function trainGlobalTransformerModel() {
+async function trainGlobalTransformer() {
   globalTraining.value = true
   error.value = ''
   successMsg.value = ''
   try {
-    const r = await trainGlobalTransformer()
+    const r = await trainGlobalTransformerApi()
     successMsg.value = `全局训练完成！覆盖 ${r.data.num_products} 个商品，MAPE: ${r.data.metrics?.overall?.mape?.toFixed(2)}%`
     await loadGlobalStatus()
     await loadStatus()
@@ -414,12 +414,12 @@ async function trainGlobalTransformerModel() {
   }
 }
 
-async function trainGlobalLGBMModel() {
+async function trainGlobalLGBM() {
   globalLGBMTraining.value = true
   error.value = ''
   successMsg.value = ''
   try {
-    const r = await trainGlobalLGBM()
+    const r = await trainGlobalLGBMApi()
     successMsg.value = `全局训练完成！覆盖 ${r.data.num_products} 个商品，MAPE: ${r.data.metrics?.overall?.mape?.toFixed(2)}%`
     await loadGlobalLGBMStatus()
     await loadStatus()
@@ -430,12 +430,12 @@ async function trainGlobalLGBMModel() {
   }
 }
 
-async function incrementalUpdateModel() {
+async function incrementalUpdateTransformer() {
   incrementalUpdating.value = true
   error.value = ''
   successMsg.value = ''
   try {
-    const r = await incrementalUpdateTransformer(freezeEmbedding.value, incrementalEpochs.value)
+    const r = await incrementalUpdateTransformerApi(freezeEmbedding.value, incrementalEpochs.value)
     successMsg.value = `增量更新完成！影响商品: ${r.data.affected_products?.length || 0}`
     await loadGlobalStatus()
   } catch (e) {
@@ -445,12 +445,12 @@ async function incrementalUpdateModel() {
   }
 }
 
-async function incrementalUpdateLGBMModel() {
+async function incrementalUpdateLGBM() {
   lgbmIncrementalUpdating.value = true
   error.value = ''
   successMsg.value = ''
   try {
-    const r = await incrementalUpdateLGBM(lgbmIncrementalEpochs.value)
+    const r = await incrementalUpdateLGBMApi(lgbmIncrementalEpochs.value)
     successMsg.value = `增量更新完成！新商品: ${r.data.new_products?.length || 0}`
     await loadGlobalLGBMStatus()
   } catch (e) {
